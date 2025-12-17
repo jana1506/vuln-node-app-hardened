@@ -1,0 +1,8 @@
+rules:
+  - id: custom-hardcoded-jwt-secret
+    languages: [javascript]
+    message: "Hardcoded secret detected in JWT verification. Use environment variables."
+    severity: WARNING
+    pattern: jwt.verify($T, "SuperSecret", ...)
+    metadata:
+      owasp: A02:2021-Cryptographic Failures

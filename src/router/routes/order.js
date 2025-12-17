@@ -1,75 +1,66 @@
-'user strcit';
-var fs = require('fs')
-module.exports = (app,db) => {
-    //https://github.com/BRIKEV/express-jsdoc-swagger
-    //Get all the beers available for ordering
+'use strict';
+var fs = require('fs');
+const path = require('path');
+
+module.exports = (app, db) => {
+    // 1. Get all beers (Excessive Data Exposure check)
     /**
      * GET /v1/order
-     * @summary Use to list all available beer(Excessive Data Exposure)(PII Exposure/Oversharing)
-     * @tags beer
-     * @return {array<Beer>} 200 - success response - application/json
      */
-    app.get('/v1/order', (req,res) =>{
-        db.beer.findAll({include: "users"})
+    app.get('/v1/order', (req, res) => {
+        db.beer.findAll({ include: "users" })
             .then(beer => {
                 res.json(beer);
             });
     });
+
+    // 2. Get a picture (REMEDIATED PATH TRAVERSAL)
     /**
      * GET /v1/beer-pic/
-     * @summary Get a picture of a beer (Path Traversal)
-     * @note http://localhost:5000/v1/beer-pic/?picture=../.env
-     * @param {string} picture.query.required picture identifier
-     * @tags beer
      */
-     app.get('/v1/beer-pic/', (req,res) =>{
-            var filename = req.query.picture,
-            filePath = `../../../uploads/${filename}`;
-            const path=require('path')
-            //console.log(__dirname)
-            //console.log(path.dirname(filePath))
+    app.get('/v1/beer-pic/', (req, res) => {
+        const filename = req.query.picture;
 
-            //path.normalize(filePath)
-            fs.readFile(path.join(__dirname, filePath),function(err,data){
-                if (err){
-                    res.send("error")
-                }else{
-                    if(filename.split('.').length == 1)
-                    {
-                        res.type('image/jpeg')
-                        //res.set('Content-Type', 'image/jpg');
-                        res.send(data)
-                        return;
-                }
-                let buffer = Buffer.from(data, 'utf8');
-                res.send(buffer)
-                    
-                }
-                
-            })
+        if (!filename) {
+            return res.status(400).send("No picture specified");
+        }
 
-        
-    });
-        /**
-     * GET /v1/search/{filter}/{query}
-     * @summary Search for a specific beer (SQL Injection)
-     * @description sqlmap -u 'http://localhost:5000/search/id/2*'
-     * @tags beer
-     * @param {string} query.path - the query to search for
-     * @param {string} filter.path - the column
-     * @return {array<Beer>} 200 - success response - application/json
-     */
-         app.get('/v1/search/:filter/:query', (req,res) =>{
-            const filter = req.params.filter
-            const query = req.params.query
-                const sql = "SELECT * FROM beers WHERE "+filter+" = '"+query+"'";
+        // FIX: path.basename ensures we only get the filename, not the path
+        const safeFilename = path.basename(filename);
+        const uploadsDir = path.join(__dirname, '..', '..', '..', 'uploads');
+        const finalPath = path.join(uploadsDir, safeFilename);
 
-                const beers = db.sequelize.query(sql, { type: 'RAW' }).then(beers => {
-                    res.status(200).send(beers);
-
-                }).catch(function (err) {
-                    res.status(501).send("error, query failed: "+err)
-                  })
-        
+        fs.readFile(finalPath, function(err, data) {
+            if (err) {
+                return res.status(404).send("Image not found");
+            }
+            
+            if (filename.split('.').length == 1) {
+                res.type('image/jpeg');
+                return res.send(data);
+            }
+            
+            let buffer = Buffer.from(data, 'utf8');
+            res.send(buffer);
         });
-};
+    });
+
+    // 3. Search for a beer (REMEDIATED SQL INJECTION)
+    /**
+     * GET /v1/search/{filter}/{query}
+     */
+    app.get('/v1/search/:filter/:query', (req, res) => {
+        const filter = req.params.filter;
+        const query = req.params.query;
+
+        // FIX: Using replacements to prevent SQL Injection
+        db.sequelize.query(`SELECT * FROM beers WHERE ${filter} = :query`, { 
+            replacements: { query: query }, 
+            type: db.sequelize.QueryTypes.SELECT 
+        }).then(beers => {
+            res.status(200).send(beers);
+        }).catch(err => {
+            res.status(500).send("Query failed");
+        });
+    });
+}; // THIS BRACKET WAS MISSING

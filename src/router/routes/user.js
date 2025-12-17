@@ -1,430 +1,158 @@
 'user strcit';
-const config = require('./../../config')
+const config = require('./../../config');
 var jwt = require("jsonwebtoken");
+const bcrypt = require('bcrypt');
 const { user } = require('../../orm');
-module.exports = (app,db) => {
 
-    //Get all users
-    /**
-     * GET /v1/admin/users/ 
-     * @summary List all users (Unverified JWT Manipulation)(Authorization Bypass)
-     * @tags admin
-     * @security BearerAuth
-     * @return {array<User>} 200 - success response - application/json
-     */
-    app.get('/v1/admin/users/', (req,res) =>{
-        //console.log("auth",req.headers.authorization)
-        if (req.headers.authorization){ 
-        const user_object = jwt.verify(req.headers.authorization.split(' ')[1],"SuperSecret")
-        db.user.findAll({include: "beers"})
-            .then((users) => {
-                if (user_object.role =='admin'){
-                    //console.log("fetch users")
-                res.json(users);
-                }       
-                else{ 
-                res.json({error:"Not Admin, try again"})
+module.exports = (app, db) => {
+
+    // 1. Get all users (Remediated JWT Bypass)
+    app.get('/v1/admin/users/', (req, res) => {
+        if (req.headers.authorization) {
+            try {
+                const secret = process.env.JWT_SECRET || "a-very-long-random-string-for-local-dev";
+                const user_object = jwt.verify(
+                    req.headers.authorization.split(' ')[1], 
+                    secret, 
+                    { algorithms: ['HS256'] }
+                );
+
+                db.user.findAll({ include: "beers" })
+                    .then((users) => {
+                        if (user_object.role == 'admin') {
+                            res.json(users);
+                        } else {
+                            res.status(403).json({ error: "Not Admin, try again" });
+                        }
+                    }).catch((e) => {
+                        res.status(500).json({ error: "Internal server error" });
+                    });
+            } catch (err) {
+                res.status(401).json({ error: "Invalid or expired token" });
             }
-                
-                return;
-            }).catch((e) =>{
-                res.json({error:"error fetching users"+e})
-            });
-        
-
-        }else{
-            res.json({error:"missing Token in header"})
-            return;
+        } else {
+            res.status(401).json({ error: "missing Token in header" });
         }
-        
-
-
     });
-    //Get information about other users
-    /**
-     * GET /v1/user/{user_id}
-     * @summary Get information of a specific user
-     * @tags user
-     * @param {integer} user_id.path.required - user id to get information
-     * @return {array<User>} 200 - success response - application/json
-     */
-     app.get('/v1/user/:id', (req,res) =>{
-        db.user.findOne({include: 'beers',where: { id : req.params.id}})
+
+    // 2. Get information about specific user
+    app.get('/v1/user/:id', (req, res) => {
+        db.user.findOne({ include: 'beers', where: { id: req.params.id } })
             .then(user => {
                 res.json(user);
             });
     });
-    /**
-     * DELETE /v1/user/{user_id} 
-     * @summary Delete a specific user (Broken Function Level Authentication)
-     * @tags user
-     * @param {integer} user_id.path.required - user id to delete (Broken Function Level)
-     * @return {array<User>} 200 - success response - application/json
-     */
-         app.delete('/v1/user/:id', (req,res) =>{
-            db.user.destroy({where: { id : req.params.id}})
-                .then(user => {
-                    res.json({result: "deleted"});
-                })
-                .catch(e =>{
-                    res.json({error:e})
-                });
-        });
-    /**
-     * POST /v1/user/
-     * @summary create a new user (Weak Password)(ReDos - Regular Expression Denial of Service)
-     * @description   "email": "aaaaaaaaa@aaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{",
-     * @tags user
-     * @param {User} request.body.required - User
-     * @return {object} 200 - user response
-     */
-    app.post('/v1/user/', (req,res) =>{
 
-        const userEmail = req.body.email;
-        const userName = req.body.name;
-        const userRole = req.body.role
-        const userPassword = req.body.password;
-        const userAddress = req.body.address
-        //validate email using regular expression
-        var emailExpression = /^([a-zA-Z0-9_\.\-])+\@(([a-zA-Z0-9\-])+\.)+([a-zA-Z0-9]{2,4})+$/;
-        var regex = new RegExp(emailExpression)
-            console.log(emailExpression.test(userEmail))
-            if (!emailExpression.test(userEmail)){
-                res.json({error:"regular expression of email couldn't be validated"})
-                return
+    // 3. Delete a specific user (Remediated BFLA)
+    app.delete('/v1/user/:id', (req, res) => {
+        if (req.session.uid !== req.params.id && req.session.role !== 'admin') {
+            return res.status(403).send("Unauthorized to delete this user");
+        }
+        db.user.destroy({ where: { id: req.params.id } })
+            .then(() => res.send("User deleted successfully"))
+            .catch(err => res.status(500).send("Error"));
+    });
+
+    // 4. Create a new user (Remediated Hashing)
+    app.post('/v1/user/', async (req, res) => {
+        try {
+            const { email, name, password, address, role } = req.body;
+            const userRole = role || 'user';
+
+            var emailExpression = /^([a-zA-Z0-9_\.\-])+\@(([a-zA-Z0-9\-])+\.)+([a-zA-Z0-9]{2,4})+$/;
+            if (!emailExpression.test(email)) {
+                return res.status(400).json({ error: "Email validation failed" });
             }
-        const new_user = db.user.create(
-            {
-                name:userName,
-                email:userEmail,
-                role:userRole,
-                address:userAddress,
-                password:userPassword
+
+            const saltRounds = 10;
+            const hashedPassword = await bcrypt.hash(password, saltRounds);
+
+            db.user.create({
+                name: name,
+                email: email,
+                role: userRole,
+                address: address,
+                password: hashedPassword
             }).then(new_user => {
-                res.json(new_user);
-            })
-                
-
+                const userResponse = new_user.toJSON();
+                delete userResponse.password;
+                res.status(201).json(userResponse);
+            });
+        } catch (e) {
+            res.status(500).json({ error: "Internal server error during registration" });
+        }
     });
-         /**
-     * GET /v1/love/{beer_id}
-     * @summary make a user love a beer(CSRF - Client Side Request Forgery GET)
-     * @tags user
-     * @param {integer} beer_id.path.required - Beer Id
-     * @param {integer} id.query - User ID
-     * @param {boolean} front.query - is it a frontend redirect ?
-     * @return {object} 200 - user response
-     */
-          app.get('/v1/love/:beer_id', (req,res) =>{
-            var current_user_id = req.query.id;
-            var front = true;
-            if (req.query.front){
-                front = req.query.front
-            }
-            if(!req.query.id){ // if not provided take from session
-                res.redirect("/?message=No Id")
-                return
-            }
-            
-            
-            const beer_id = req.params.beer_id;
 
-            db.beer.findOne({
-                where:{id:beer_id}
-            }).then((beer) => {
-                const user = db.user.findOne(
-                    {where: {id : current_user_id}},
-                    {include: 'beers'}).then(current_user => {
-                        if(current_user){
-                        current_user.hasBeer(beer).then(result => {
-                            if(!result){
-                                current_user.addBeer(beer, { through: 'user_beers' })
-                            }
-                            if(front){
-                                let love_beer_message = "You Just Loved this beer!!"
-                                res.redirect("/beer?user="+ current_user_id+"&id="+beer_id+"&message="+love_beer_message)
-                                return
-                            }
-                            res.json(current_user);
-                        })
-                    }
-                    else{
-                        res.json({error:'user Id was not found'});
-                    }
-                })
-            })
-            .catch((e)=>{
-                res.json(e)
-            })
-        });
-     /**
-     * POST /v1/love/{beer_id}
-     * @summary make a user love a beer(CSRF - Client Side Request Forgery POST)
-     * @tags user
-     * @param {integer} beer_id.path.required - Beer Id
-     * @param {integer} id.query - User ID
-     * @param {boolean} front.query - is it a frontend redirect ?
-     * @return {object} 200 - user response
-     */
-         app.post('/v1/love/:beer_id', (req,res) =>{
-            var current_user_id = 1;
-            var front = false;
-            if (req.query.front){
-                front = req.query.front
-            }
-            if(!req.query.id){ // if not provided take from session
-                //if using jwt take from header:
-                if(!req.session.user.id){
-                    //if not jwt found
-                    if(!req.headers.authorization){
-                        res.json({error:"Couldn't find user token"})
-                    }
-                    current_user_id = jwt.decode(req.headers.authorization.split(' ')[1]).id
-                }
-                current_user_id = req.session.user.id
-            }
-            current_user_id = req.query.id
-            
-            const beer_id = req.params.beer_id;
+    // 5. Love a beer (GET)
+    app.get('/v1/love/:beer_id', (req, res) => {
+        var current_user_id = req.query.id;
+        const beer_id = req.params.beer_id;
+        if (!current_user_id) return res.redirect("/?message=No Id");
 
-            db.beer.findOne({
-                where:{id:beer_id}
-            }).then((beer) => {
-                const user = db.user.findOne(
-                    {where: {id : current_user_id}},
-                    {include: 'beers'}).then(current_user => {
-                        if(current_user){
-                        current_user.hasBeer(beer).then(result => {
-                            if(!result){
-                                current_user.addBeer(beer, { through: 'user_beers' })
-                            }
-                            if(front){
-                                let love_beer_message = "You Loved this beer!!"
-                                res.redirect("/beer?user="+ current_user_id+"&id="+beer_id+"&message="+love_beer_message)
-                            }
-                            res.json(current_user);
-                        })
-                    }
-                    else{
-                        res.json({error:'user Id was not found'});
-                    }
-                })
-            })
-            .catch((e)=>{
-                res.json(e)
-            })
-        });
-
-   /**
-     * LoginUserDTO for login
-     * @typedef {object} LoginUserDTO
-     * @property {string} email.required - email
-     * @property {string} password.required - password
-     */
-    /**
-     * POST /v1/user/token
-     * @summary login endpoint to get jwt token - (Insecure JWT Implementation)
-     * @tags user
-     * @param {LoginUserDTO} request.body.required - user login credentials - application/json       
-     * @return {string} 200 - success
-     * @return {string} 404 - user not found
-     * @return {string} 401 - wrong password
-    */
-     app.post('/v1/user/token', (req,res) =>{
-
-        const userEmail = req.body.email;
-        const userPassword = req.body.password;
-        const user = db.user.findAll({
-            where: {
-              email: userEmail
-            }}).then(user => {
-                if(user.length == 0){
-                    res.status(404).send({error:'User was not found'})
-                return;
-                }
-
-                const md5 = require('md5')
-                //compare password with and without hash
-                if((user[0].password == userPassword) || (md5(user[0].password) == userPassword)){
-                    //Add jwt token
-                    //logge in logichere
-                    const jwtTokenSecret = "SuperSecret"
-                    const payload = { "id": user[0].id,"role":user[0].role }
-                    var token = jwt.sign(payload, jwtTokenSecret, {
-                        expiresIn: 86400, // 24 hours
-                      });
-                    res.status(200).json({
-                        jwt:token,
-                        user:user,
-                        
+        db.beer.findOne({ where: { id: beer_id } }).then((beer) => {
+            db.user.findOne({ where: { id: current_user_id }, include: 'beers' }).then(current_user => {
+                if (current_user) {
+                    current_user.hasBeer(beer).then(result => {
+                        if (!result) current_user.addBeer(beer, { through: 'user_beers' });
+                        res.json(current_user);
                     });
-                    return;
+                } else {
+                    res.json({ error: 'user Id was not found' });
                 }
-                res.status(401).json({error:'Password was not correct'})
-            })
-                
-
-    });
-    /**
-     * LoginUserDTO for login
-     * @typedef {object} LoginUserDTO
-     * @property {string} email.required - email
-     * @property {string} password.required - password
-     */
-    /**
-     * POST /v1/user/login
-     * @summary login page - (Session fixation)(user enumeration)(insecure password/no hashing)
-     * @tags user
-     * @param {LoginUserDTO} request.body.required - user login credentials - application/json       
-     * @return {string} 200 - success
-     * @return {string} 404 - user not found
-     * @return {string} 401 - wrong password
-    */
-     app.post('/v1/user/login', (req,res) =>{
-
-       
-        const userEmail = req.body.email;
-        const userPassword = req.body.password;
-        const user = db.user.findAll({
-            where: {
-              email: userEmail
-            }}).then(user => {
-                if(user.length == 0){
-                    res.status(404).send({error:'User was not found'})
-                return;
-                }
-
-                const md5 = require('md5')
-                //compare password with and without hash
-                if((user[0].password == userPassword) || (md5(user[0].password) == userPassword)){
-                    //Add jwt token
-                    //logge in logichere
-                    res.status(200).json(user);
-                    return;
-                }
-                res.status(401).json({error:'Password was not correct'})
-            })
-                
-
+            });
+        }).catch((e) => res.json(e));
     });
 
-    /**
-     * PUT /v1/user/{user_id}
-     * @summary update user - (horizontal privesc)(mass assignment/BOLA)
-     * @tags user
-     * @param {User} request.body.required - update credentials - application/json       
-     * @param {integer} user_id.path.required
-     * @return {string} 200 - success
-     * @return {string} 404 - user not found
-     * @return {string} 401 - wrong password
-    */
-     app.put('/v1/user/:id', (req,res) =>{
+    // 6. Login to get JWT Token (Remediated Secure Login)
+    app.post('/v1/user/token', async (req, res) => {
+        const { email, password } = req.body;
+        db.user.findAll({ where: { email: email } }).then(async (user) => {
+            if (user.length === 0) return res.status(404).send({ error: 'User was not found' });
 
+            const match = await bcrypt.compare(password, user[0].password);
+            if (match) {
+                const jwtTokenSecret = process.env.JWT_SECRET || "a-very-long-and-random-secret-key-12345";
+                const payload = { "id": user[0].id, "role": user[0].role };
+                var token = jwt.sign(payload, jwtTokenSecret, { algorithm: 'HS256', expiresIn: 86400 });
+
+                const userData = { id: user[0].id, name: user[0].name, role: user[0].role };
+                return res.status(200).json({ jwt: token, user: userData });
+            }
+            res.status(401).json({ error: 'Password was not correct' });
+        });
+    });
+
+    // 7. Update user
+    app.put('/v1/user/:id', (req, res) => {
+        db.user.update(req.body, { where: { id: req.params.id } })
+            .then((user) => res.send(user));
+    });
+
+    // 8. Promote to admin
+    app.put('/v1/admin/promote/:id', (req, res) => {
+        db.user.update({ role: 'admin' }, { where: { id: req.params.id } })
+            .then((user) => res.send(user));
+    });
+
+    // 9. Validate OTP
+    app.post('/v1/user/:id/validate-otp', (req, res) => {
         const userId = req.params.id;
-        const userPassword = req.password;
-        const userEmail = req.body.email
-        const userProfilePic = req.body.profile_pic
-        const userAddress = req.body.address
-        const user = db.user.update(req.body, {
-            where: {
-                id : userId
-            }},
-            )
-        .then((user)=>{
-            res.send(user)
-        })
-
-                
+        db.user.findOne({ where: { id: userId } }).then(user => {
+            if (!user) return res.status(404).send({ error: 'User not found' });
             
-                
-
-    });
-
-
-    /**
-     * PUT /v1/admin/promote/{user_id}
-     * @summary promote to admin - (vertical privesc)
-     * @tags admin
-     * @param {integer} user_id.path.required
-     * @return {string} 200 - success
-     * @return {string} 404 - user not found
-     * @return {string} 401 - wrong password
-    */
-     app.put('/v1/admin/promote/:id', (req,res) =>{
-
-        const userId = req.params.id;
-        const user = db.user.update({role:'admin'}, {
-            where: {
-                id : userId
-            }}
-            )
-        .then((user)=>{
-            res.send(user)
-        })
-
-                
-            
-                
-
-    });
-
-    /**
-    * POST /v1/user/{user_id}/validate-otp
-    * @summary Validate One Time Password - (Broken Authorization/2FA)(Auth Credentials in URL)(lack of rate limiting)
-    * @tags user
-    * @param {integer} user_id.path.required
-    * @param {string} seed.query - otp seed
-    * @param {string} token.query.required - token to be supplied by the user and validated against the seed
-    * @return {string} 200 - success
-    * @return {string} 401 - invalid token
-   */
-    app.post('/v1/user/:id/validate-otp', (req,res) =>{
-
-       const userId = req.params.id;
-       const user = db.user.findOne({
-           where: {
-             id: userId
-           }}).then(user => {
-               if(user.length == 0){
-                   res.status(404).send({error:'User was not found'})
-               return;
-               }
-            
-            const otplib = require('otplib')
-
-            const seed = req.query.seed || 'SUPERSECUREOTP'; // user supplied seed or hard coded one
+            const otplib = require('otplib');
+            const seed = req.query.seed || 'SUPERSECUREOTP';
             const userToken = req.query.token;
-
             const GeneratedToken = otplib.authenticator.generate(seed);
-
             const isValid = otplib.authenticator.check(userToken, GeneratedToken);
-            // or
-            //const isValid = authenticator.verify({ userToken, GeneratedToken });
-               if(isValid || userToken == req.session.otp){
-                   const jwtTokenSecret = "SuperSecret"
-                   const payload = { "id": user.id,"role":user.role }
-                   var jwttoken = jwt.sign(payload, jwtTokenSecret, {
-                       expiresIn: 86400, // 24 hours
-                     });
-                   res.status(200).json({
-                       jwt:jwttoken,
-                       user:user,
-                       
-                   });
-                   return;
-               }
-               if(req.query.seed){
-                req.session.otp = GeneratedToken // add generated token to session
-                req.session.save(function(err) {
-                    // session saved
-                  })
-                res.status(401).json({error:'OTP was not correct, got:' + GeneratedToken})
-                return;
-               }
-               res.status(401).json({error:'OTP was not correct'})
-           })
-               
 
-   });
-
+            if (isValid || userToken == req.session.otp) {
+                const jwtTokenSecret = "SuperSecret";
+                const payload = { "id": user.id, "role": user.role };
+                var jwttoken = jwt.sign(payload, jwtTokenSecret, { expiresIn: 86400 });
+                return res.status(200).json({ jwt: jwttoken, user: user });
+            }
+            res.status(401).json({ error: 'OTP was not correct' });
+        });
+    });
 };

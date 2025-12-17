@@ -1,0 +1,8 @@
+rules:
+  - id: custom-command-injection-execsync
+    languages: [javascript]
+    message: "Dangerous use of execSync with user-controlled input. This leads to RCE."
+    severity: ERROR
+    pattern: execSync(...)
+    metadata:
+      owasp: A03:2021-Injection

@@ -1,0 +1,8 @@
+rules:
+  - id: custom-sql-injection-concat
+    languages: [javascript]
+    message: "Detected potential SQL injection via string concatenation in raw query."
+    severity: ERROR
+    pattern: $DB.sequelize.query("..." + $VAR, ...)
+    metadata:
+      owasp: A03:2021-Injection
